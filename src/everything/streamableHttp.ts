@@ -2,13 +2,15 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { InMemoryEventStore } from '@modelcontextprotocol/sdk/examples/shared/inMemoryEventStore.js';
 import express, { Request, Response } from "express";
 import { createServer } from "./everything.js";
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 console.error('Starting Streamable HTTP server...');
 
 const app = express();
 
 const transports: Map<string, StreamableHTTPServerTransport> = new Map<string, StreamableHTTPServerTransport>();
+const sessionLogId = (sessionId: string) =>
+  createHash('sha256').update(sessionId).digest('hex').slice(0, 12);
 
 app.post('/mcp', async (req: Request, res: Response) => {
   console.error('Received MCP POST request');
@@ -32,7 +34,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
         onsessioninitialized: (sessionId: string) => {
           // Store the transport by session ID when session is initialized
           // This avoids race conditions where requests might come in before the session is stored
-          console.error(`Session initialized with ID: ${sessionId}`);
+          console.error(`Session initialized (${sessionLogId(sessionId)})`);
           transports.set(sessionId, transport);
         }
       });
@@ -42,7 +44,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
       server.onclose = async () => {
         const sid = transport.sessionId;
         if (sid && transports.has(sid)) {
-          console.error(`Transport closed for session ${sid}, removing from transports map`);
+          console.error(`Transport closed (${sessionLogId(sid)}), removing from transports map`);
           transports.delete(sid);
           await cleanup();
         }
@@ -107,7 +109,7 @@ app.get('/mcp', async (req: Request, res: Response) => {
   if (lastEventId) {
     console.error(`Client reconnecting with Last-Event-ID: ${lastEventId}`);
   } else {
-    console.error(`Establishing new SSE stream for session ${sessionId}`);
+    console.error(`Establishing new SSE stream (${sessionLogId(sessionId)})`);
   }
 
   const transport = transports.get(sessionId);
@@ -129,7 +131,7 @@ app.delete('/mcp', async (req: Request, res: Response) => {
     return;
   }
 
-  console.error(`Received session termination request for session ${sessionId}`);
+  console.error(`Received session termination request (${sessionLogId(sessionId)})`);
 
   try {
     const transport = transports.get(sessionId);
@@ -163,11 +165,11 @@ process.on('SIGINT', async () => {
   // Close all active transports to properly clean up resources
   for (const sessionId in transports) {
     try {
-      console.error(`Closing transport for session ${sessionId}`);
+      console.error(`Closing transport (${sessionLogId(sessionId)})`);
       await transports.get(sessionId)!.close();
       transports.delete(sessionId);
     } catch (error) {
-      console.error(`Error closing transport for session ${sessionId}:`, error);
+      console.error(`Error closing transport (${sessionLogId(sessionId)}):`, error);
     }
   }
 

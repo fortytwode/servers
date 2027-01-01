@@ -14,6 +14,10 @@ const sessionLogId = (sessionId: string) =>
   createHash('sha256').update(sessionId).digest('hex').slice(0, 12);
 
 app.post('/mcp', async (req: Request, res: Response) => {
+  if (!httpServer.listening) {
+    res.sendStatus(503);
+    return;
+  }
   console.error('Received MCP POST request');
   try {
     // Check for existing session ID
@@ -33,6 +37,12 @@ app.post('/mcp', async (req: Request, res: Response) => {
         sessionIdGenerator: () => randomUUID(),
         eventStore, // Enable resumability
         onsessioninitialized: (sessionId: string) => {
+          if (!httpServer.listening) {
+            // Initialization can finish after shutdown starts on an existing connection.
+            void transport.close().catch(() => console.error('Failed to close late transport'));
+            void cleanup();
+            return;
+          }
           // Store the transport by session ID when session is initialized
           // This avoids race conditions where requests might come in before the session is stored
           console.error(`Session initialized (${sessionLogId(sessionId)})`);
@@ -155,12 +165,14 @@ app.delete('/mcp', async (req: Request, res: Response) => {
 
 // Start the server
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
+const httpServer = app.listen(PORT, () => {
   console.error(`MCP Streamable HTTP Server listening on port ${PORT}`);
 });
 
 // Handle server shutdown
 process.on('SIGINT', async () => {
+  if (!httpServer.listening) return;
+  httpServer.close();
   console.error('Shutting down server...');
 
   // Close all active transports to properly clean up resources.

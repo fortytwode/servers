@@ -10,6 +10,7 @@ console.error('Starting Streamable HTTP server...');
 const app = express();
 
 const transports: Map<string, StreamableHTTPServerTransport> = new Map<string, StreamableHTTPServerTransport>();
+const lateCloses: Promise<void>[] = [];
 const sessionLogId = (sessionId: string) =>
   createHash('sha256').update(sessionId).digest('hex').slice(0, 12);
 
@@ -39,8 +40,9 @@ app.post('/mcp', async (req: Request, res: Response) => {
         onsessioninitialized: (sessionId: string) => {
           if (!httpServer.listening) {
             // Initialization can finish after shutdown starts on an existing connection.
-            void transport.close().catch(() => console.error('Failed to close late transport'));
-            void cleanup();
+            lateCloses.push(transport.close()
+              .catch(() => console.error('Failed to close late transport'))
+              .finally(cleanup));
             return;
           }
           // Store the transport by session ID when session is initialized
@@ -172,11 +174,15 @@ const httpServer = app.listen(PORT, () => {
 // Handle server shutdown
 process.on('SIGINT', async () => {
   if (!httpServer.listening) return;
-  httpServer.close();
+  const stopped = new Promise<void>(resolve => httpServer.close(() => resolve()));
   console.error('Shutting down server...');
 
   // Close all active transports to properly clean up resources.
   await closeTransports(transports, sessionLogId);
+  // End incomplete HTTP requests, then wait for any sessions they initialized.
+  httpServer.closeAllConnections();
+  await stopped;
+  await Promise.all(lateCloses);
 
   console.error('Server shutdown complete');
   process.exit(0);

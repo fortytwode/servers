@@ -6,7 +6,7 @@ test("shutdown closes every map entry and continues after a close failure", asyn
   const closed = [];
   const logs = [];
   const transports = new Map([
-    ["session-one", { close: async () => { closed.push("session-one"); throw new Error("close failed"); } }],
+    ["session-one", { close: async () => { closed.push("session-one"); throw new Error("session-one close failed"); } }],
     ["session-two", { close: async () => { closed.push("session-two"); } }],
   ]);
   const logger = console.error;
@@ -24,6 +24,5 @@ test("shutdown closes every map entry and continues after a close failure", asyn
   assert.equal(transports.size, 0);
   assert.equal(logs.length, 3);
   assert.ok(logs.every((entry) => /hash-one|hash-two/.test(String(entry[0]))));
-  assert.ok(!JSON.stringify(logs).includes("session-one"));
-  assert.ok(!JSON.stringify(logs).includes("session-two"));
+  assert.doesNotMatch(logs.flat().map(String).join(" "), /session-one|session-two/);
 });

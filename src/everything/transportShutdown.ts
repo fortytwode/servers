@@ -8,11 +8,9 @@ export async function closeTransports<T extends ClosableTransport>(
     try {
       console.error(`Closing transport (${sessionLogId(sessionId)})`);
       await transport.close();
-    } catch (error) {
-      console.error(
-        `Error closing transport (${sessionLogId(sessionId)}):`,
-        error,
-      );
+    } catch {
+      // The transport's error text can contain its raw session ID.
+      console.error(`Error closing transport (${sessionLogId(sessionId)})`);
     } finally {
       transports.delete(sessionId);
     }

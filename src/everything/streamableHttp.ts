@@ -2,6 +2,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { InMemoryEventStore } from '@modelcontextprotocol/sdk/examples/shared/inMemoryEventStore.js';
 import express, { Request, Response } from "express";
 import { createServer } from "./everything.js";
+import { closeTransports } from "./transportShutdown.js";
 import { createHash, randomUUID } from 'node:crypto';
 
 console.error('Starting Streamable HTTP server...');
@@ -9,10 +10,16 @@ console.error('Starting Streamable HTTP server...');
 const app = express();
 
 const transports: Map<string, StreamableHTTPServerTransport> = new Map<string, StreamableHTTPServerTransport>();
+const starting = new Set<Promise<void>>();
+const lateCloses: Promise<void>[] = [];
 const sessionLogId = (sessionId: string) =>
   createHash('sha256').update(sessionId).digest('hex').slice(0, 12);
 
 app.post('/mcp', async (req: Request, res: Response) => {
+  if (!httpServer.listening) {
+    res.sendStatus(503);
+    return;
+  }
   console.error('Received MCP POST request');
   try {
     // Check for existing session ID
@@ -32,6 +39,13 @@ app.post('/mcp', async (req: Request, res: Response) => {
         sessionIdGenerator: () => randomUUID(),
         eventStore, // Enable resumability
         onsessioninitialized: (sessionId: string) => {
+          if (!httpServer.listening) {
+            // Initialization can finish after shutdown starts on an existing connection.
+            lateCloses.push(transport.close()
+              .catch(() => console.error('Failed to close late transport'))
+              .finally(cleanup));
+            return;
+          }
           // Store the transport by session ID when session is initialized
           // This avoids race conditions where requests might come in before the session is stored
           console.error(`Session initialized (${sessionLogId(sessionId)})`);
@@ -52,9 +66,13 @@ app.post('/mcp', async (req: Request, res: Response) => {
 
       // Connect the transport to the MCP server BEFORE handling the request
       // so responses can flow back through the same transport
-      await server.connect(transport);
-
-      await transport.handleRequest(req, res);
+      const initialization = server.connect(transport).then(() => transport.handleRequest(req, res));
+      starting.add(initialization);
+      try {
+        await initialization;
+      } finally {
+        starting.delete(initialization);
+      }
       return; // Already handled
     } else {
       // Invalid request - no session ID or not initialization request
@@ -154,24 +172,23 @@ app.delete('/mcp', async (req: Request, res: Response) => {
 
 // Start the server
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
+const httpServer = app.listen(PORT, () => {
   console.error(`MCP Streamable HTTP Server listening on port ${PORT}`);
 });
 
 // Handle server shutdown
 process.on('SIGINT', async () => {
+  if (!httpServer.listening) return;
+  const stopped = new Promise<void>(resolve => httpServer.close(() => resolve()));
   console.error('Shutting down server...');
 
-  // Close all active transports to properly clean up resources
-  for (const sessionId in transports) {
-    try {
-      console.error(`Closing transport (${sessionLogId(sessionId)})`);
-      await transports.get(sessionId)!.close();
-      transports.delete(sessionId);
-    } catch (error) {
-      console.error(`Error closing transport (${sessionLogId(sessionId)}):`, error);
-    }
-  }
+  // Close all active transports to properly clean up resources.
+  await closeTransports(transports, sessionLogId);
+  // End incomplete HTTP requests, then wait for any sessions they initialized.
+  httpServer.closeAllConnections();
+  await stopped;
+  await Promise.allSettled(starting);
+  await Promise.all(lateCloses);
 
   console.error('Server shutdown complete');
   process.exit(0);

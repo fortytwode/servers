@@ -10,6 +10,7 @@ console.error('Starting Streamable HTTP server...');
 const app = express();
 
 const transports: Map<string, StreamableHTTPServerTransport> = new Map<string, StreamableHTTPServerTransport>();
+const starting = new Set<Promise<void>>();
 const lateCloses: Promise<void>[] = [];
 const sessionLogId = (sessionId: string) =>
   createHash('sha256').update(sessionId).digest('hex').slice(0, 12);
@@ -65,9 +66,13 @@ app.post('/mcp', async (req: Request, res: Response) => {
 
       // Connect the transport to the MCP server BEFORE handling the request
       // so responses can flow back through the same transport
-      await server.connect(transport);
-
-      await transport.handleRequest(req, res);
+      const initialization = server.connect(transport).then(() => transport.handleRequest(req, res));
+      starting.add(initialization);
+      try {
+        await initialization;
+      } finally {
+        starting.delete(initialization);
+      }
       return; // Already handled
     } else {
       // Invalid request - no session ID or not initialization request
@@ -182,6 +187,7 @@ process.on('SIGINT', async () => {
   // End incomplete HTTP requests, then wait for any sessions they initialized.
   httpServer.closeAllConnections();
   await stopped;
+  await Promise.allSettled(starting);
   await Promise.all(lateCloses);
 
   console.error('Server shutdown complete');

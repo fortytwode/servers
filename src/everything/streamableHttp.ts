@@ -2,6 +2,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { InMemoryEventStore } from '@modelcontextprotocol/sdk/examples/shared/inMemoryEventStore.js';
 import express, { Request, Response } from "express";
 import { createServer } from "./everything.js";
+import { closeTransports } from "./transportShutdown.js";
 import { createHash, randomUUID } from 'node:crypto';
 
 console.error('Starting Streamable HTTP server...');
@@ -162,16 +163,8 @@ app.listen(PORT, () => {
 process.on('SIGINT', async () => {
   console.error('Shutting down server...');
 
-  // Close all active transports to properly clean up resources
-  for (const sessionId in transports) {
-    try {
-      console.error(`Closing transport (${sessionLogId(sessionId)})`);
-      await transports.get(sessionId)!.close();
-      transports.delete(sessionId);
-    } catch (error) {
-      console.error(`Error closing transport (${sessionLogId(sessionId)}):`, error);
-    }
-  }
+  // Close all active transports to properly clean up resources.
+  await closeTransports(transports, sessionLogId);
 
   console.error('Server shutdown complete');
   process.exit(0);
